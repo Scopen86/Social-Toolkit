@@ -60,6 +60,7 @@ def run_deal_watch(
             postings_seen += len(postings)
             if not postings:
                 continue
+            log(f"Processing {len(postings)} post(s) from {kind} {value} (DB entries are logged below as they are written)...")
             alerts = deal_pipeline.process_postings(
                 postings,
                 db_path=db_path,
