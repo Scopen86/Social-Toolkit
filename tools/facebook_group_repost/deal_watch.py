@@ -14,7 +14,7 @@ DEFAULT_DEALS_DB = os.path.join(DATA_DIR, "deals.db")
 if ROOT_DIR not in sys.path:
     sys.path.append(ROOT_DIR)
 
-from lib import deal_alerts, deal_llm, deal_scraper, deal_watch
+from lib import deal_engine, deal_llm, deal_pipeline, deal_scraper
 from lib.facebook_engine import login
 from lib.groups_db import load_group_urls
 
@@ -60,11 +60,11 @@ def run_deal_watch(
             postings_seen += len(postings)
             if not postings:
                 continue
-            alerts = deal_watch.process_postings(
+            alerts = deal_pipeline.process_postings(
                 postings,
                 db_path=db_path,
                 ntfy_topic=ntfy_topic,
-                send_alert=deal_alerts.send_good_deal,
+                send_alert=deal_engine.send_good_deal,
                 llm_extract=deal_llm.batch_extract if use_llm else None,
                 log=log,
             )

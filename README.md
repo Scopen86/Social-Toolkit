@@ -37,14 +37,11 @@ Social-Toolkit/
 │   ├── groups_db.py                 # groups DB read/write helpers
 │   ├── upload_log.py                # persistent failed-upload log
 │   ├── deal_scraper.py              # in-place group/search feed scraping + Marketplace
-│   ├── deal_extractor.py            # post text -> intent / condition / price / product
-│   ├── deal_comments.py             # persisted comments mined for prices
-│   ├── deal_validation.py           # price sanity checks
-│   ├── deals_db.py                  # SQLite listings/baselines/alerts persistence
-│   ├── deal_engine.py               # baselines and deal scoring
-│   ├── deal_alerts.py               # ntfy good-deal alerts
+│   ├── deal_extractor.py            # post text -> intent / condition / price / product (+ price validation)
+│   ├── deals_db.py                  # SQLite listings/baselines/alerts/comments persistence
+│   ├── deal_engine.py               # baselines, deal scoring, and ntfy alerts
 │   ├── deal_llm.py                  # optional batched LLM extraction
-│   └── deal_watch.py                # extract -> persist -> baseline -> evaluate -> alert
+│   └── deal_pipeline.py             # extract -> persist -> baseline -> evaluate -> alert
 ├── tests/
 │   └── test_deal_scraper_offline.py # offline 10-post feed extraction test
 └── tools/
@@ -157,15 +154,12 @@ Scrapes Facebook group feeds, extracts product / price / condition values from p
 
 Pipeline modules under `lib/`:
 
-- `deal_scraper.py` — Selenium group/search feed scraping (`scrape_group_feed`, `scrape_search`) plus Marketplace scraping. Group and search feeds are read in place from top-level `div[role='article']` cards on the loaded page (`_read_feed_posts`), scrolling only to load more cards; Marketplace still opens individual item pages.
-- `deal_extractor.py` — post text -> intent / condition / price / product
-- `deal_comments.py` — persisted visible comments mined for additional prices
-- `deal_validation.py` — price sanity checks used by the extractor/recheck flow
-- `deals_db.py` — SQLite listings persistence
-- `deal_engine.py` — per-item baselines (median, trimmed mean, P25/P75) and deal scoring
-- `deal_alerts.py` — ntfy push with dedup
+- `deal_scraper.py` — Selenium group/search feed scraping (`scrape_group_feed`, `scrape_search`) plus Marketplace scraping. Group and search feeds are read in place from post wrappers/cards on the loaded page (`_read_feed_posts`; logged-in Comet uses `aria-posinset` wrappers with comment articles inside), scrolling only to load more; Marketplace still opens individual item pages.
+- `deal_extractor.py` — post text -> intent / condition / price / product, plus VND price validation
+- `deals_db.py` — SQLite listings/baselines/alerts persistence, including persisted visible comments mined for prices
+- `deal_engine.py` — per-item baselines (median, trimmed mean, P25/P75), deal scoring, and ntfy delivery with dedup
 - `deal_llm.py` — optional batched Gemma extraction pass (`--use-llm`)
-- `deal_watch.py` — orchestrates extract -> persist -> baseline -> evaluate -> alert
+- `deal_pipeline.py` — orchestrates extract -> persist -> baseline -> evaluate -> alert (the CLI runner remains `tools/facebook_group_repost/deal_watch.py`)
 
 ```bash
 python tools/facebook_group_repost/deal_watch.py --ntfy_topic social-deals
@@ -177,7 +171,7 @@ In the Facebook tab, the **Deal watch** tab reuses the group selection from the 
 
 Baseline rules: rolling window baselines per item (canonical product + condition), cold start at 5 samples, good deal = >=20% below median, price under 25% of median flagged as suspect.
 
-`deals.db` stores the pipeline state in three tables: `listings` (extracted rows), `baselines` (median / trimmed mean / P25 / P75 per product + condition, refreshed each run), and `alerts` (detected deals, also used for 24-hour deduplication across runs).
+`deals.db` stores the pipeline state in four tables: `listings` (extracted rows), `baselines` (median / trimmed mean / P25 / P75 per product + condition, refreshed each run), `alerts` (detected deals, also used for 24-hour deduplication across runs), and `comments` (persisted visible comments mined for additional prices).
 
 Listing filters and demand signal:
 

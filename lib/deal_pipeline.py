@@ -1,4 +1,4 @@
-"""End-to-end deal watch loop: extract, persist, baseline, evaluate, alert."""
+"""End-to-end deal pipeline: extract, persist, baseline, evaluate, alert."""
 
 from __future__ import annotations
 
@@ -6,8 +6,6 @@ import re
 from datetime import datetime, timezone
 
 from lib import (
-    deal_alerts,
-    deal_comments,
     deal_engine,
     deal_extractor,
     deal_llm,
@@ -22,7 +20,7 @@ def process_postings(
     *,
     db_path: str = deals_db.DEFAULT_DEALS_DB,
     ntfy_topic: str = DEFAULT_NTFY_TOPIC,
-    send_alert=deal_alerts.send_good_deal,
+    send_alert=deal_engine.send_good_deal,
     llm_extract=None,
     log=print,
 ) -> list[dict]:
@@ -86,7 +84,7 @@ def process_postings(
         # so treat them as sources too. Reply-rich comments are processed first
         # so they win exact-price dedup.
         sources = [("post", posting.get("message") or "", 0)]
-        deal_comments.save_comments(
+        deals_db.save_comments(
             posting.get("comments") or [],
             post_id=posting.get("post_id"),
             url=posting.get("url") or "",

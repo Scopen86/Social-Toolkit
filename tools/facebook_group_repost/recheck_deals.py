@@ -23,11 +23,9 @@ if ROOT_DIR not in sys.path:
     sys.path.append(ROOT_DIR)
 
 from lib import (
-    deal_comments,
     deal_engine,
     deal_extractor,
     deal_llm,
-    deal_validation,
     deals_db,
 )
 from lib.facebook_engine import get_dialog, login
@@ -86,7 +84,7 @@ def _sanitize_prices(db_path: str, log=print) -> int:
             )
         ]
         for row in rows:
-            ok, reason = deal_validation.validate_price(row["product_key"], row["price"])
+            ok, reason = deal_extractor.validate_price(row["product_key"], row["price"])
             suspect = 0 if ok else 1
             if suspect == row["is_suspect"]:
                 continue
@@ -200,7 +198,7 @@ def _apply(db_path, item, classification, log):
     post = item["post"]
     post_id = post["post_id"]
     now = datetime.now(timezone.utc).isoformat()
-    stored_comments = deal_comments.save_comments(
+    stored_comments = deals_db.save_comments(
         item["comments"],
         post_id=post_id,
         url=post["url"] or "",
@@ -217,7 +215,7 @@ def _apply(db_path, item, classification, log):
             continue
         product = str(listing.get("product") or "").strip()
         product_key = deal_extractor.product_key_from_name(product or item["text"])
-        ok, reason = deal_validation.validate_price(product_key, price)
+        ok, reason = deal_extractor.validate_price(product_key, price)
         if not ok:
             log(f"{post_id}: suspect price {price:,.0f} ({reason}) for {ascii(product[:40])}")
         deals_db.save_listing(
