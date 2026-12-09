@@ -198,15 +198,14 @@ def _apply(db_path, item, classification, log):
     post = item["post"]
     post_id = post["post_id"]
     now = datetime.now(timezone.utc).isoformat()
-    stored_comments = deals_db.save_comments(
+    deals_db.save_comments(
         item["comments"],
         post_id=post_id,
         url=post["url"] or "",
         group_slug=post.get("group_slug") or "",
         db_path=db_path,
+        log=log,
     )
-    if stored_comments:
-        log(f"{post_id}: stored {stored_comments} comment(s)")
     removed = deals_db.delete_listings_for_post(db_path, post_id)
     written = 0
     for listing in classification["listings"]:
@@ -243,6 +242,7 @@ def _apply(db_path, item, classification, log):
             url=post["url"] or "",
             group_slug=post.get("group_slug") or "",
             db_path=db_path,
+            log=log,
         )
         written += 1
     if not written:
@@ -264,6 +264,7 @@ def _apply(db_path, item, classification, log):
             url=post["url"] or "",
             group_slug=post.get("group_slug") or "",
             db_path=db_path,
+            log=log,
         )
         written += 1
     log(f"{post_id}: replaced {removed} row(s) with {written}")

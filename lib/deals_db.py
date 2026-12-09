@@ -129,6 +129,12 @@ def _connect(db_path: str) -> sqlite3.Connection:
     return connection
 
 
+def _format_price(price) -> str:
+    if isinstance(price, (int, float)):
+        return f"{price:,.0f}"
+    return str(price)
+
+
 def save_listing(
     listing: dict,
     *,
@@ -136,8 +142,12 @@ def save_listing(
     url: str = "",
     group_slug: str = "",
     db_path: str = DEFAULT_DEALS_DB,
+    log=None,
 ) -> bool:
-    """Insert or update a listing row; returns True when a row was written."""
+    """Insert or update a listing row; returns True when a row was written.
+
+    When ``log`` is given, one line describing the written row is emitted.
+    """
     with contextlib.closing(_connect(db_path)) as connection:
         # One post can list several products and the same product can appear
         # at several prices in comments, so the dedup key is post + product
@@ -203,10 +213,24 @@ def save_listing(
                 values,
             )
         connection.commit()
+        if log:
+            action = "updated" if row else "added"
+            product = str(listing.get("product_raw") or listing.get("product_key") or "?")
+            product = " ".join(product.split())[:80]
+            log(
+                f"DB {action} listing: post_id={post_id or '?'} "
+                f"product={product!r} key={listing.get('product_key')} "
+                f"price={_format_price(listing.get('price'))} "
+                f"condition={listing.get('condition') or 'UNKNOWN'} "
+                f"intent={listing.get('intent') or 'DISCUSSION'} "
+                f"source={listing.get('source') or 'post'} "
+                f"comments={listing.get('comment_count')} "
+                f"group={group_slug or '?'} url={url or '?'}"
+            )
         return True
 
 
-def save_baselines(baselines: dict, db_path: str = DEFAULT_DEALS_DB) -> int:
+def save_baselines(baselines: dict, db_path: str = DEFAULT_DEALS_DB, log=None) -> int:
     """Replace the stored price baselines with a freshly computed set."""
     now = datetime.now(timezone.utc).isoformat()
     with contextlib.closing(_connect(db_path)) as connection:
@@ -229,6 +253,8 @@ def save_baselines(baselines: dict, db_path: str = DEFAULT_DEALS_DB) -> int:
                 ),
             )
         connection.commit()
+        if log:
+            log(f"DB replaced baselines: {len(baselines)} item(s)")
         return len(baselines)
 
 
@@ -270,6 +296,7 @@ def save_alert(
     discount_pct: float | None,
     tier: str | None,
     sent: bool,
+    log=None,
 ) -> None:
     """Record a detected deal so later runs can deduplicate it."""
     with contextlib.closing(_connect(db_path)) as connection:
@@ -288,6 +315,13 @@ def save_alert(
             ),
         )
         connection.commit()
+        if log:
+            pct = f"{discount_pct:.0%}" if isinstance(discount_pct, (int, float)) else discount_pct
+            log(
+                f"DB recorded alert: post_id={post_id or '?'} key={product_key} "
+                f"price={_format_price(price)} median={_format_price(baseline_median)} "
+                f"discount={pct} tier={tier} sent={sent}"
+            )
 
 
 def delete_listings_for_post(db_path: str, post_id: str) -> int:
@@ -324,6 +358,7 @@ def save_comments(
     url: str = "",
     group_slug: str = "",
     db_path: str = DEFAULT_DEALS_DB,
+    log=None,
 ) -> int:
     """Store visible comments for a post; duplicates are ignored. Returns new rows."""
     if not comments:
@@ -355,6 +390,13 @@ def save_comments(
                 ),
             )
             added += cursor.rowcount
+            if log and cursor.rowcount:
+                snippet = " ".join(text.split())[:80]
+                log(
+                    f"DB added comment: post_id={post_id or '?'} "
+                    f"author={comment.get('author') or '?'} price={_format_price(price)} "
+                    f"replies={int(comment.get('reply_count') or 0)} text={snippet!r}"
+                )
         connection.commit()
     return added
 

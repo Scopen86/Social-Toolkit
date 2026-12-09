@@ -76,6 +76,7 @@ def process_postings(
             url=listing.get("url") or "",
             group_slug=listing.get("group_slug") or "",
             db_path=db_path,
+            log=log,
         )
         listings.append(listing)
 
@@ -90,6 +91,7 @@ def process_postings(
             url=posting.get("url") or "",
             group_slug=posting.get("group_slug") or "",
             db_path=db_path,
+            log=log,
         )
         comments = sorted(
             posting.get("comments") or [],
@@ -135,7 +137,7 @@ def process_postings(
 
     history = deals_db.load_valid_sell_listings(db_path)
     baselines = deal_engine.compute_baselines(history)
-    deals_db.save_baselines(baselines, db_path)
+    deals_db.save_baselines(baselines, db_path, log=log)
     for listing in listings:
         if listing.get("status") == "SOLD":
             continue  # keep the price history, but never alert on sold items
@@ -164,6 +166,7 @@ def process_postings(
             discount_pct=evaluation.get("discount_pct"),
             tier=evaluation.get("tier"),
             sent=sent,
+            log=log,
         )
         alerts_sent.append(
             {
