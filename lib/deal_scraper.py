@@ -216,12 +216,64 @@ def _card_author(card):
     return None
 
 
-def _card_message(card) -> str:
+_EXPANDER_LABELS = ("Xem thêm", "See more", "Ẩn bớt", "See less")
+
+
+def _strip_expander_label(text: str) -> str:
+    return re.sub(
+        r"\s*(?:Xem thêm|See more|Ẩn bớt|See less)\s*$", "", text or ""
+    ).strip()
+
+
+def _expand_see_more(driver, card) -> bool:
+    """Click the post body's own Xem thêm/See more control, if present.
+
+    Live checks show the clamped text is also truncated in textContent, so
+    passive DOM reads lose the remainder of long posts. Scope the search to
+    the post message container first and never click inside a comment article.
+    """
+    try:
+        clicked = driver.execute_script(
+            r"""
+            const card = arguments[0];
+            const labels = ['Xem thêm', 'See more'];
+            const containers = Array.from(card.querySelectorAll(
+              "[data-ad-preview='message'], [data-ad-comet-preview='message']"
+            ));
+            const scopes = containers.length ? containers : [card];
+            for (const scope of scopes) {
+              const els = [scope, ...scope.querySelectorAll('*')];
+              for (const el of els) {
+                const closest = el.closest("div[role='article']");
+                if (closest && closest !== card) continue;
+                const text = (el.innerText || el.textContent || '')
+                  .replace(/\s+/g, ' ').trim();
+                if (!labels.some(label => text === label || text.startsWith(label))) {
+                  continue;
+                }
+                el.scrollIntoView({block: 'center'});
+                el.click();
+                return true;
+              }
+            }
+            return false;
+            """,
+            card,
+        )
+    except Exception:
+        return False
+    if clicked:
+        time.sleep(0.5)
+    return bool(clicked)
+
+
+def _card_message(driver, card) -> str:
+    _expand_see_more(driver, card)
     for selector in _MESSAGE_SELECTORS:
         texts: list[str] = []
         for element in card.find_elements(By.CSS_SELECTOR, selector):
             try:
-                text = (element.text or "").strip()
+                text = _strip_expander_label(element.text or "")
             except StaleElementReferenceException:
                 continue
             if text and text not in texts:
@@ -240,7 +292,7 @@ def _card_message(card) -> str:
                 continue
             if node.find_elements(By.XPATH, "./ancestor::*[@role='button']"):
                 continue
-            text = (node.text or "").strip()
+            text = _strip_expander_label(node.text or "")
         except StaleElementReferenceException:
             continue
         if len(text) > len(best):
@@ -270,7 +322,7 @@ def _read_feed_posts(
                 post_id, href = _card_post_link(card)
                 if not post_id or post_id in seen_posts:
                     continue
-                message = _card_message(card)
+                message = _card_message(driver, card)
                 if not message:
                     continue
                 author = _card_author(card)

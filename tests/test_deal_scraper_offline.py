@@ -88,6 +88,23 @@ def wrapper_card(i: int) -> str:
 """
 
 
+def long_card(i: int) -> str:
+    """Collapsed long post: remainder is hidden until Xem thêm is clicked."""
+    href = post_url_for(i)
+    minute = i % 10
+    return f"""
+<div aria-posinset="{i}">
+  <h2><a href="https://www.facebook.com/user/{7000 + i}">Long Author {i}</a></h2>
+  <a href="{href}"><time datetime="2026-12-05T15:3{minute}:00+00:00">4h</time></a>
+  <div data-ad-preview="message">
+    <div dir="auto">Short start {i}<span id="rest{i}" style="display:none"> SECRET REMAINDER {i} price 5090</span></div>
+    <div role="button" onclick="document.getElementById('rest{i}').style.display='inline'; this.remove();">Xem thêm</div>
+  </div>
+  <div aria-label="{i + 1} bình luận"></div>
+</div>
+"""
+
+
 def build_feed(cards: list[str]) -> str:
     body = "\n".join(cards)
     return f"""<!DOCTYPE html>
@@ -256,6 +273,20 @@ def test_posinset_wrappers_with_comment_articles(driver: webdriver.Chrome) -> No
     print(f"test_posinset_wrappers_with_comment_articles: OK ({len(postings)} posts)")
 
 
+def test_see_more_expansion(driver: webdriver.Chrome) -> None:
+    """Long collapsed posts: expand Xem thêm inside the message, then read it."""
+    cards = [long_card(1), long_card(2)]
+    postings, _scroll_calls, navigations = run_feed(
+        build_feed(cards), max_posts=2, driver=driver
+    )
+    assert navigations == [], navigations
+    assert len(postings) == 2, postings
+    for idx, post in enumerate(postings, start=1):
+        assert f"SECRET REMAINDER {idx}" in post["message"], post["message"]
+        assert not post["message"].rstrip().endswith("Xem thêm"), post["message"]
+    print("test_see_more_expansion: OK (2 expanded posts)")
+
+
 def test_scrolling_only_to_load_more(driver: webdriver.Chrome) -> None:
     """Scroll happens only while under max_posts; newly loaded cards are read."""
     first = [card(i) for i in range(1, N_POSTS + 1)]
@@ -276,6 +307,7 @@ def main() -> None:
         test_ten_posts_from_feed(driver)
         test_duplicates_and_nested_articles(driver)
         test_posinset_wrappers_with_comment_articles(driver)
+        test_see_more_expansion(driver)
         test_scrolling_only_to_load_more(driver)
     finally:
         driver.quit()
