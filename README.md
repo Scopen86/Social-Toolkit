@@ -32,17 +32,32 @@ Social-Toolkit/
 ├── requirements.txt
 ├── lib/
 │   ├── facebook_engine.py           # Selenium actions shared by GUI and CLI
+│   ├── discord_engine.py            # Discord actions shared by GUI and CLI
 │   ├── group_classifier.py          # category taxonomy and rules
 │   ├── groups_db.py                 # groups DB read/write helpers
-│   └── upload_log.py                # persistent failed-upload log
+│   ├── upload_log.py                # persistent failed-upload log
+│   ├── deal_scraper.py              # in-place group/search feed scraping + Marketplace
+│   ├── deal_extractor.py            # post text -> intent / condition / price / product
+│   ├── deal_comments.py             # persisted comments mined for prices
+│   ├── deal_validation.py           # price sanity checks
+│   ├── deals_db.py                  # SQLite listings/baselines/alerts persistence
+│   ├── deal_engine.py               # baselines and deal scoring
+│   ├── deal_alerts.py               # ntfy good-deal alerts
+│   ├── deal_llm.py                  # optional batched LLM extraction
+│   └── deal_watch.py                # extract -> persist -> baseline -> evaluate -> alert
+├── tests/
+│   └── test_deal_scraper_offline.py # offline 10-post feed extraction test
 └── tools/
     ├── social_toolkit_gui.py         # unified GUI entry point
     ├── social_toolkit_gui.pyw        # same entry point, no console
     ├── discord_interaction/
     │   └── discord_tab.py
     └── facebook_group_repost/
-        ├── facebook_tab.py           # Facebook GUI tab
+        ├── facebook_tab.py           # Facebook GUI tab (includes Deal watch tab)
         ├── repost.py                 # CLI repost tool
+        ├── deal_watch.py             # CLI deal-watch runner
+        ├── deal_report.py            # HTML report from deals.db
+        ├── recheck_deals.py          # re-read stored posts and reclassify by LLM
         ├── extract_groups_to_sqlite.py
         ├── categorize_groups_from_posts.py
         ├── README.md
@@ -52,6 +67,8 @@ Social-Toolkit/
 ## GUI
 
 The app opens on the **Facebook** tab. The **Discord** tab supports plain messages, configured slash-command interactions, and clicking enabled buttons found in recent messages.
+
+The Facebook tab also has a **Deal watch** section that runs the good-deal pipeline (scrape group feeds -> extract -> baseline -> ntfy alert) via the queued task runner.
 
 The toolbar has **Start browser**, **Close browser**, **Login (cookies)**, **Save cookies**, and **Cancel task**. Actions are queued: starting another action while one is running adds it to the queue rather than blocking the UI. The activity log at the bottom shows progress and errors.
 
@@ -134,6 +151,57 @@ Useful flags:
 
 Failed uploads are also written to `data/upload_failures.log`.
 
+## Deal watch (good deals via ntfy)
+
+Scrapes Facebook group feeds, extracts product / price / condition values from posts, computes per-item baselines, and pings an [ntfy](https://ntfy.sh) topic when something looks like a good deal.
+
+Pipeline modules under `lib/`:
+
+- `deal_scraper.py` — Selenium group/search feed scraping (`scrape_group_feed`, `scrape_search`) plus Marketplace scraping. Group and search feeds are read in place from top-level `div[role='article']` cards on the loaded page (`_read_feed_posts`), scrolling only to load more cards; Marketplace still opens individual item pages.
+- `deal_extractor.py` — post text -> intent / condition / price / product
+- `deal_comments.py` — persisted visible comments mined for additional prices
+- `deal_validation.py` — price sanity checks used by the extractor/recheck flow
+- `deals_db.py` — SQLite listings persistence
+- `deal_engine.py` — per-item baselines (median, trimmed mean, P25/P75) and deal scoring
+- `deal_alerts.py` — ntfy push with dedup
+- `deal_llm.py` — optional batched Gemma extraction pass (`--use-llm`)
+- `deal_watch.py` — orchestrates extract -> persist -> baseline -> evaluate -> alert
+
+```bash
+python tools/facebook_group_repost/deal_watch.py --ntfy_topic social-deals
+```
+
+Useful flags: `-l/--login`, `--credential_file`, `--cookies_file`, `--groups_db`, `--deals_db`, `--ntfy_topic`, `--max-posts`.
+
+In the Facebook tab, the **Deal watch** tab reuses the group selection from the **Multi-group repost** tab; **Start deal watch** runs against the selected groups (or all groups when nothing is selected). The task status shows scan/alert counts.
+
+Baseline rules: rolling window baselines per item (canonical product + condition), cold start at 5 samples, good deal = >=20% below median, price under 25% of median flagged as suspect.
+
+`deals.db` stores the pipeline state in three tables: `listings` (extracted rows), `baselines` (median / trimmed mean / P25 / P75 per product + condition, refreshed each run), and `alerts` (detected deals, also used for 24-hour deduplication across runs).
+
+Listing filters and demand signal:
+
+- Posts with no listed price (`ib`, `pm`, "xin gia", ...) and posts containing a Shopee link are skipped entirely.
+- Comment counts filter spam: a post with a listed price needs at least 1 comment, while prices taken from comments (market-day posts) need at least 3. For group/search feeds the count and visible comments are read from the feed card in place; the count is stored per listing and included in each alert as a demand signal.
+- A post that lists several products creates one `listings` row per product, each with its own price and baseline; the dedup key is `post_id + product_key`.
+
+Prices are parsed as VND only (`450k`, `1.5 tr`, `900` -> 900,000); the database has no currency column. Intent and condition are currently detected by diacritic-folded keyword matching in `lib/deal_extractor.py` (Vietnamese + English).
+
+Visible comments are captured with each group/search feed card (and from the post dialog during recheck) and treated as additional price sources — this is what makes "họp chợ" market posts useful. Comments with replies are prioritized and their reply counts are stored. Each `listings` row records `source` (`post`, `comment`, or `llm`) and `reply_count`; the dedup key is `post_id + product_key + price`, so several real prices for the same product are kept.
+
+Keyword matching is the first pass. An optional Gemma 4 pass can be added with `--use-llm`; it needs `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) and uses the regular `generateContent` endpoint — no Batch API — with up to 30 posts grouped into each request to fit daily request quotas (see `lib/deal_llm.py`).
+
+### Rechecking stored deals
+
+`data/deals.db` rows can be re-read from Facebook and reclassified by an LLM (Gemma by default):
+
+```bash
+python tools/facebook_group_repost/recheck_deals.py --dry-run --limit 5
+python tools/facebook_group_repost/recheck_deals.py
+```
+
+Each post is opened with the saved session, its text and comments are sent to the model in batches, and the stored rows for that post are replaced. Posts whose model call fails keep their existing rows. `--model` picks another available model when Gemma is overloaded, and the post text is stored in the `message` column.
+
 ## Group database tools
 
 Both scripts live in `tools/facebook_group_repost/` and operate on `data/facebook_groups.db`.
@@ -150,6 +218,16 @@ python tools/facebook_group_repost/categorize_groups_from_posts.py --report
 ```
 
 `extract_groups_to_sqlite.py` defaults to `Facebook.html` in the project root, applies saved choices from `data/group_categories.json`, and writes low-confidence review items to `data/group_category_review.json` with `--report`. `categorize_groups_from_posts.py` saves high-confidence results automatically and can print the category list with `--categories-only`.
+
+## Tests
+
+Offline feed extraction test (headless Chrome, synthetic 10-post feed, no Facebook traffic):
+
+```bash
+python tests/test_deal_scraper_offline.py
+```
+
+It verifies that `_read_feed_posts` extracts post ID/URL, message, author, timestamp, comment count, and visible comments from top-level feed cards; skips nested comment articles and duplicates; does not navigate to permalinks; and scrolls only to load more posts.
 
 ## Data and privacy
 

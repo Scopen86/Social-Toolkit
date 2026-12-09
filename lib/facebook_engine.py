@@ -127,13 +127,28 @@ def login(
 
 def get_dialog(driver, url, log=print):
     driver.get(url)
-    time.sleep(5)  # Wait for the page to load
 
-    try:
-        dialog = driver.find_element(By.CSS_SELECTOR, "div[role='dialog']")
-        return dialog
-    except Exception:
-        return log("Post dialog not found.")
+    # Poll instead of sleeping a fixed 5s: the dialog usually appears in ~1s.
+    deadline = time.time() + 10
+    while True:
+        try:
+            # Facebook renders several role="dialog" containers (e.g. a hidden
+            # Messenger panel). The post dialog is the largest visible one.
+            dialogs = [
+                dialog
+                for dialog in driver.find_elements(By.CSS_SELECTOR, "div[role='dialog']")
+                if dialog.is_displayed()
+            ]
+        except Exception:
+            dialogs = []
+        if dialogs:
+            return max(
+                dialogs,
+                key=lambda dialog: dialog.size["width"] * dialog.size["height"],
+            )
+        if time.time() >= deadline:
+            return log("Post dialog not found.")
+        time.sleep(0.5)
 
 def extract_post_message(dialog):
     selectors = [
@@ -156,6 +171,58 @@ def extract_post_message(dialog):
             return "\n".join(ordered_unique)
 
     raise RuntimeError("Could not extract post message from dialog")
+
+
+def _extract_comment_count(dialog):
+    """Return the comment count shown on a post dialog, or None if unknown."""
+    pattern = re.compile(r"(\d[\d.,]*)\s*(?:bình luận|comments?)\b", re.IGNORECASE)
+
+    def to_int(value):
+        return int(value.replace(",", "").replace(".", ""))
+
+    for element in dialog.find_elements(
+        By.CSS_SELECTOR, "[aria-label], [title], [data-tooltip-content]"
+    ):
+        for attribute in ("aria-label", "title", "data-tooltip-content"):
+            try:
+                value = element.get_attribute(attribute) or ""
+            except Exception:
+                continue
+            match = pattern.search(value)
+            if match:
+                return to_int(match.group(1))
+
+    text = dialog.text or ""
+    if re.search(r"chưa có bình luận|no comments", text, re.IGNORECASE):
+        return 0
+    match = pattern.search(text)
+    return to_int(match.group(1)) if match else None
+
+
+def _extract_comments(dialog):
+    """Return visible comments as dicts with text and reply count."""
+    comments = []
+    for article in dialog.find_elements(By.CSS_SELECTOR, "div[role='article']"):
+        label = article.get_attribute("aria-label") or ""
+        if not re.search(r"bình luận|comment", label, re.IGNORECASE):
+            continue
+        texts = []
+        for node in article.find_elements(By.CSS_SELECTOR, "div[dir='auto']"):
+            text = (node.text or "").strip()
+            if text and text not in texts:
+                texts.append(text)
+        text = "\n".join(texts)
+        if not re.search(r"\w", text):
+            continue
+        nested = article.find_elements(By.CSS_SELECTOR, "div[role='article']")
+        match = re.search(
+            r"(\d+)\s*(?:phản hồi|repl(?:y|ies)|trả lời)",
+            f"{label} {text}",
+            re.IGNORECASE,
+        )
+        reply_count = int(match.group(1)) if match else len(nested)
+        comments.append({"text": text, "reply_count": reply_count})
+    return comments
 
 
 def extract_post_details(dialog, url):
@@ -188,6 +255,13 @@ def extract_post_details(dialog, url):
     if timestamp is None:
         timestamp = _absolute_timestamp_from_container(dialog)
 
+    if timestamp is None:
+        for line in dialog.text.splitlines():
+            line = line.strip()
+            if line and _parse_facebook_timestamp(line):
+                timestamp = line
+                break
+
     if not author:
         for heading in dialog.find_elements(By.CSS_SELECTOR, "h1, h2, h3"):
             text = (heading.text or "").strip()
@@ -204,6 +278,8 @@ def extract_post_details(dialog, url):
         "message": message,
         "author": author,
         "timestamp": timestamp,
+        "comment_count": _extract_comment_count(dialog),
+        "comments": _extract_comments(dialog),
         "captured_at": datetime.now(timezone.utc).isoformat(),
     }
 

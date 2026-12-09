@@ -27,6 +27,7 @@ from lib.group_classifier import (
 )
 from lib.groups_db import (
     delete_groups,
+    load_group_urls,
     load_groups,
     set_groups_category,
     upsert_group,
@@ -43,6 +44,14 @@ from lib.facebook_engine import (
     scrape_user_group_posts,
     save_post_to_sqlite,
     share_post,
+)
+from lib.deal_scraper import DEFAULT_MAX_POSTS, scrape_group_feed
+from tools.facebook_group_repost import deal_report
+from tools.facebook_group_repost.deal_watch import run_deal_watch
+from tools.facebook_group_repost.recheck_deals import (
+    _backfill_product_keys,
+    _categorize_products,
+    _sanitize_prices,
 )
 
 
@@ -112,6 +121,17 @@ class FacebookTab(ttk.Frame):
         self._media_drag_target = None
         self.shutdown_when_done = tk.BooleanVar(value=False)
         self._shutdown_requested = False
+        self.deals_db = tk.StringVar(value=os.path.join(DATA_DIR, "deals.db"))
+        self.deal_ntfy_topic = tk.StringVar(value="social-deals")
+        self.deal_max_posts = tk.StringVar(value=str(DEFAULT_MAX_POSTS))
+        self.deal_search = tk.StringVar(value="")
+        self.deal_all_groups = tk.BooleanVar(value=False)
+        self.deal_use_llm = tk.BooleanVar(value=False)
+        self.deal_model = tk.StringVar(value="gemini-3.1-flash-lite")
+        self.deal_report_sort = tk.StringVar(value="median")
+        self.deal_query = tk.StringVar(value="")
+        self.deal_marketplace = tk.BooleanVar(value=False)
+        self._deal_groups = []
 
         self._build_ui()
         self.after(100, self._drain_log_queue)
@@ -191,6 +211,7 @@ class FacebookTab(ttk.Frame):
 
         notebook = ttk.Notebook(self)
         notebook.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.notebook = notebook
         self.post_tab = self._make_scrollable_page(notebook, "Post actions")
         self.group_tab = self._make_scrollable_page(notebook, "Group post")
         self.repost_tab = self._make_scrollable_page(notebook, "Multi-group repost")
@@ -199,6 +220,8 @@ class FacebookTab(ttk.Frame):
         self._build_post_actions(self.post_tab)
         self._build_group_post(self.group_tab)
         self._build_repost(self.repost_tab)
+        self.deal_tab = self._make_scrollable_page(notebook, "Deal watch")
+        self._build_deal_watch(self.deal_tab)
 
         log_frame = ttk.LabelFrame(self, text="Activity log", padding=6)
         log_frame.pack(fill="both", expand=False, padx=8, pady=(0, 8))
@@ -525,6 +548,192 @@ class FacebookTab(ttk.Frame):
         self._load_db_groups()
         self._load_media_from_folder(self.image_dir.get().strip())
         self.load_content_file(show_errors=False)
+
+    def _build_deal_watch(self, parent):
+        wrapper = ttk.Frame(parent)
+        wrapper.pack(fill="both", expand=True)
+
+        settings = ttk.LabelFrame(wrapper, text="1. Settings", padding=8)
+        settings.pack(fill="x", pady=(0, 8))
+        self._path_row(settings, 0, "Deals database:", self.deals_db)
+        self._path_row(settings, 1, "Groups database:", self.groups_db)
+        ttk.Label(settings, text="ntfy topic:").grid(row=2, column=0, sticky="w", pady=3)
+        ttk.Entry(settings, textvariable=self.deal_ntfy_topic, width=32).grid(
+            row=2, column=1, sticky="w", padx=6, pady=3
+        )
+        ttk.Label(settings, text="Max posts / group:").grid(
+            row=3, column=0, sticky="w", pady=3
+        )
+        ttk.Entry(settings, textvariable=self.deal_max_posts, width=10).grid(
+            row=3, column=1, sticky="w", padx=6, pady=3
+        )
+        ttk.Checkbutton(
+            settings,
+            text="Use Gemma 4 pass (batched; needs GEMINI_API_KEY)",
+            variable=self.deal_use_llm,
+        ).grid(row=4, column=1, sticky="w", padx=6, pady=3)
+        ttk.Label(settings, text="LLM model:").grid(row=5, column=0, sticky="w", pady=3)
+        ttk.Combobox(
+            settings,
+            textvariable=self.deal_model,
+            values=(
+                "gemini-3.1-flash-lite",
+                "gemini-3.5-flash-lite",
+                "gemma-4-31b-it",
+                "gemma-4-26b-a4b-it",
+            ),
+            width=28,
+        ).grid(row=5, column=1, sticky="w", padx=6, pady=3)
+        ttk.Label(settings, text="Search query:").grid(row=6, column=0, sticky="w", pady=3)
+        ttk.Entry(settings, textvariable=self.deal_query, width=40).grid(
+            row=6, column=1, sticky="w", padx=6, pady=3
+        )
+        ttk.Checkbutton(
+            settings,
+            text="Also scrape Marketplace for the query",
+            variable=self.deal_marketplace,
+        ).grid(row=7, column=1, sticky="w", padx=6, pady=3)
+        settings.columnconfigure(1, weight=1)
+
+        groups = ttk.LabelFrame(wrapper, text="2. Groups to scan", padding=8)
+        groups.pack(fill="both", expand=True, pady=(0, 8))
+        top = ttk.Frame(groups)
+        top.pack(fill="x")
+        ttk.Label(top, text="Search:").pack(side="left")
+        ttk.Entry(top, textvariable=self.deal_search, width=24).pack(side="left", padx=6)
+        ttk.Button(
+            top, text="Select all shown", command=self._select_all_deal_groups
+        ).pack(side="left", padx=(12, 0))
+        ttk.Button(top, text="Clear", command=self._clear_deal_groups).pack(
+            side="left", padx=6
+        )
+        ttk.Button(top, text="Reload", command=self._reload_deal_groups).pack(
+            side="left", padx=6
+        )
+
+        list_frame = ttk.Frame(groups)
+        list_frame.pack(fill="both", expand=True, pady=(6, 0))
+        self.deal_group_list = tk.Listbox(list_frame, selectmode="extended", height=12)
+        self.deal_group_list.pack(side="left", fill="both", expand=True)
+        scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.deal_group_list.yview)
+        self.deal_group_list.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.deal_group_list.bind("<<ListboxSelect>>", self._update_deal_group_count)
+
+        bottom = ttk.Frame(groups)
+        bottom.pack(fill="x", pady=(6, 0))
+        ttk.Checkbutton(
+            bottom,
+            text="Scan ALL groups",
+            variable=self.deal_all_groups,
+            command=self._update_deal_group_count,
+        ).pack(side="left")
+        ttk.Button(
+            bottom,
+            text="Use Repost-tab selection",
+            command=self._use_repost_selection,
+        ).pack(side="left", padx=(12, 0))
+        self.deal_group_count = ttk.Label(bottom, text="0 selected")
+        self.deal_group_count.pack(side="right")
+        self.deal_search.trace_add("write", lambda *_: self._refresh_deal_group_list())
+
+        run = ttk.LabelFrame(wrapper, text="3. Run", padding=8)
+        run.pack(fill="x")
+        ttk.Button(run, text="▶ Start deal watch", command=self.start_deal_watch).pack(
+            side="left"
+        )
+        ttk.Label(
+            run,
+            text="Uses the saved Facebook login. Prices are VND; posts with ib/pm, "
+            "Shopee links, or fewer than 3 comments are skipped.",
+            foreground="#555555",
+            wraplength=520,
+        ).pack(side="left", padx=12)
+
+        tools_frame = ttk.LabelFrame(wrapper, text="4. Data & report", padding=8)
+        tools_frame.pack(fill="x", pady=(8, 0))
+        row = ttk.Frame(tools_frame)
+        row.pack(fill="x")
+        ttk.Label(row, text="Sort report by:").pack(side="left")
+        ttk.Combobox(
+            row,
+            textvariable=self.deal_report_sort,
+            values=("median", "samples", "deals", "name"),
+            state="readonly",
+            width=12,
+        ).pack(side="left", padx=6)
+        ttk.Button(
+            row, text="Open deal report", command=self.open_deal_report
+        ).pack(side="left", padx=(12, 0))
+        ttk.Button(
+            row, text="Recheck keys & specs", command=lambda: self._run_deal_maintenance(
+                "Recheck keys & specs", _backfill_product_keys
+            )
+        ).pack(side="left", padx=6)
+        ttk.Button(
+            row, text="Flag bad prices", command=lambda: self._run_deal_maintenance(
+                "Flag bad prices", _sanitize_prices
+            )
+        ).pack(side="left", padx=6)
+        ttk.Button(
+            row, text="Categorize products (LLM)", command=self._categorize_deal_products
+        ).pack(side="left", padx=6)
+        self._reload_deal_groups()
+
+    def _reload_deal_groups(self):
+        try:
+            self._deal_groups = load_groups(self.groups_db.get().strip())
+        except Exception as exc:
+            self._deal_groups = []
+            self._log(f"Could not load groups for deal watch: {exc}")
+        self._refresh_deal_group_list()
+
+    def _refresh_deal_group_list(self):
+        if not hasattr(self, "deal_group_list"):
+            return
+        self.deal_group_list.delete(0, "end")
+        query = self.deal_search.get().strip().casefold()
+        self._deal_group_urls = []
+        for group in self._deal_groups:
+            name = group.get("name") or group.get("group_slug") or ""
+            url = group.get("url") or ""
+            if query and query not in f"{name} {url}".casefold():
+                continue
+            self.deal_group_list.insert("end", f"{name} — {url}")
+            self._deal_group_urls.append(url)
+        self._update_deal_group_count()
+
+    def _select_all_deal_groups(self):
+        if self.deal_group_list.size():
+            self.deal_group_list.selection_set(0, "end")
+            self.deal_all_groups.set(False)
+            self._update_deal_group_count()
+
+    def _clear_deal_groups(self):
+        self.deal_group_list.selection_clear(0, "end")
+        self.deal_all_groups.set(False)
+        self._update_deal_group_count()
+
+    def _use_repost_selection(self):
+        urls = {url.casefold() for url in self._selected_group_urls()}
+        self.deal_group_list.selection_clear(0, "end")
+        for index, url in enumerate(self._deal_group_urls):
+            if url.casefold() in urls:
+                self.deal_group_list.selection_set(index)
+        self.deal_all_groups.set(False)
+        self._update_deal_group_count()
+
+    def _update_deal_group_count(self, _event=None):
+        if not hasattr(self, "deal_group_count"):
+            return
+        if self.deal_all_groups.get():
+            self.deal_group_count.configure(
+                text=f"ALL {len(self._deal_groups)} group(s)"
+            )
+            return
+        selected = len(self.deal_group_list.curselection())
+        total = len(self._deal_groups)
+        self.deal_group_count.configure(text=f"{selected} of {total} selected")
 
     @staticmethod
     def _normalize_group_link(value):
@@ -1081,8 +1290,12 @@ class FacebookTab(ttk.Frame):
 
     def _register_drop_target(self, widget, handler):
         if hasattr(widget, "drop_target_register"):
-            widget.drop_target_register(DND_FILES)
-            widget.dnd_bind("<<Drop>>", handler)
+            try:
+                widget.drop_target_register(DND_FILES)
+                widget.dnd_bind("<<Drop>>", handler)
+            except tk.TclError:
+                # tkdnd may be unavailable (e.g. headless); the app still works.
+                pass
 
     def _drop_path(self, event, variable, choose_directory):
         paths = [str(path) for path in self.tk.splitlist(event.data)]
@@ -1733,6 +1946,119 @@ class FacebookTab(ttk.Frame):
         if dialog is None:
             raise RuntimeError("Post dialog was not found.")
         return dialog
+
+    def _selected_deal_group_links(self):
+        """Return the group URLs chosen in the Deal watch tab."""
+        if self.deal_all_groups.get():
+            try:
+                return load_group_urls(self.groups_db.get().strip())
+            except Exception as exc:
+                self._log(f"Could not load groups for deal watch: {exc}")
+                return []
+        urls = []
+        for index in self.deal_group_list.curselection():
+            if 0 <= index < len(self._deal_group_urls):
+                url = self._deal_group_urls[index]
+                if url and url not in urls:
+                    urls.append(url)
+        return urls
+
+    def start_deal_watch(self):
+        if not self.driver:
+            messagebox.showerror("Browser not started", "Click Start browser first.")
+            return
+        raw_max_posts = self.deal_max_posts.get().strip()
+        try:
+            max_posts = int(raw_max_posts or DEFAULT_MAX_POSTS)
+            if max_posts < 1:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror(
+                "Deal watch", "Max posts per group must be a positive whole number."
+            )
+            return
+        group_links = self._selected_deal_group_links()
+        query = self.deal_query.get().strip()
+        if not group_links and not query:
+            messagebox.showinfo(
+                "Deal watch",
+                "No groups selected and no search query. Pick groups in step 2, "
+                "tick 'Scan ALL groups', or type a search query.",
+            )
+            return
+        self._run(
+            "Deal watch",
+            self._deal_watch_task,
+            max_posts,
+            str(self.deals_db.get().strip()),
+            str(self.deal_ntfy_topic.get().strip() or "social-deals"),
+            group_links,
+            self.deal_use_llm.get(),
+            query or None,
+            self.deal_marketplace.get(),
+            success_status=self._deal_watch_status,
+        )
+
+    def _deal_watch_task(
+        self, max_posts, db_path, ntfy_topic, group_links, use_llm, query, marketplace
+    ):
+        self._raise_if_cancelled()
+        return run_deal_watch(
+            driver=self.driver,
+            group_links=group_links,
+            max_posts=max_posts,
+            db_path=db_path,
+            ntfy_topic=ntfy_topic,
+            use_llm=use_llm,
+            query=query,
+            marketplace=marketplace,
+            log=self._log,
+        )
+
+    def _deal_watch_status(self, result):
+        return (
+            f"Deal watch: {result.get('alerts', 0)} alert(s) sent from "
+            f"{result.get('groups', 0)} group(s), {result.get('postings', 0)} post(s) scanned."
+        )
+
+    def open_deal_report(self):
+        """Render the per-product HTML report and open it in the browser."""
+        db_path = self.deals_db.get().strip()
+        try:
+            report = deal_report.build_report(db_path)
+            report = deal_report._sort_html(report, self.deal_report_sort.get())
+            out_path = deal_report.DEFAULT_OUT
+            os.makedirs(os.path.dirname(out_path), exist_ok=True)
+            with open(out_path, "w", encoding="utf-8") as file:
+                file.write(report)
+            os.startfile(out_path)
+        except Exception as exc:
+            messagebox.showerror("Deal report", str(exc))
+            return
+        self._log(f"Deal report opened ({self.deal_report_sort.get()} sort): {out_path}")
+        self._set_status("Deal report opened")
+
+    def _run_deal_maintenance(self, label, function):
+        """Run a no-browser DB maintenance step on a worker thread."""
+        db_path = self.deals_db.get().strip()
+
+        def task():
+            self._log(f"Starting: {label}")
+            try:
+                result = function(db_path, self._log)
+                self._log(f"{label}: done ({result})")
+            except Exception as exc:
+                self._log(f"ERROR in {label}: {exc}")
+
+        threading.Thread(target=task, daemon=True).start()
+        self._set_status(f"Running: {label}")
+
+    def _categorize_deal_products(self):
+        model = self.deal_model.get().strip() or "gemini-3.1-flash-lite"
+        self._run_deal_maintenance(
+            "Categorize products",
+            lambda db_path, log: _categorize_products(db_path, model, 30, log),
+        )
 
     def read_post(self):
         url = self.post_url.get().strip()

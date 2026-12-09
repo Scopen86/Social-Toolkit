@@ -53,6 +53,7 @@ tools/facebook_group_repost/data/*.db.bak-*
 tools/facebook_group_repost/data/selected_groups.json
 tools/facebook_group_repost/data/group_categories.json
 tools/facebook_group_repost/data/group_category_review.json
+tools/facebook_group_repost/data/*.html
 tools/discord_interaction/data/discord_token.txt
 tools/discord_interaction/data/cookies.json
 tools/discord_interaction/data/discord_auth.json
