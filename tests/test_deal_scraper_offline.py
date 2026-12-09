@@ -67,6 +67,27 @@ def card(i: int, pid: str | None = None, href: str | None = None) -> str:
 """
 
 
+def wrapper_card(i: int) -> str:
+    """Logged-in Comet shape: aria-posinset wrapper, comments are articles inside it."""
+    pid = post_id_for(i)
+    href = post_url_for(i)
+    minute = i % 10
+    comment_permalink = f"{href}?comment_id={880000 + i}"
+    return f"""
+<div aria-posinset="{i}">
+  <h2><a href="https://www.facebook.com/user/{6000 + i}">Wrapper Author {i}</a></h2>
+  <a href="{href}"><time datetime="2026-12-05T15:3{minute}:00+00:00">4h</time></a>
+  <div data-ad-preview="message"><div dir="auto">{message_for(i)}</div></div>
+  <div aria-label="{i + 1} bình luận"></div>
+  <div role="article" aria-label="Bình luận dưới tên Jane {i} vào 1 ngày trước">
+    <time aria-label="Thứ Ba, 8 tháng 12, 2026 lúc 11:13" datetime="2026-12-08T11:13:00+00:00">1d</time>
+    <div dir="auto">{comment_for(i)}</div>
+    <a href="{comment_permalink}">comment permalink</a>
+  </div>
+</div>
+"""
+
+
 def build_feed(cards: list[str]) -> str:
     body = "\n".join(cards)
     return f"""<!DOCTYPE html>
@@ -210,6 +231,31 @@ def test_duplicates_and_nested_articles(driver: webdriver.Chrome) -> None:
     print(f"test_duplicates_and_nested_articles: OK ({len(postings)} unique posts)")
 
 
+def test_posinset_wrappers_with_comment_articles(driver: webdriver.Chrome) -> None:
+    """Real logged-in shape: post wrappers carry aria-posinset; comments inside
+    them are role=article nodes whose only permalinks carry comment_id. Those
+    comment nodes must be attached as comments, not harvested as posts."""
+    cards = [wrapper_card(i) for i in range(1, N_POSTS + 1)]
+    postings, _scroll_calls, navigations = run_feed(
+        build_feed(cards), max_posts=N_POSTS, driver=driver
+    )
+    ids = [p["post_id"] for p in postings]
+    assert navigations == [], navigations
+    assert len(postings) == N_POSTS, len(postings)
+    assert ids == [post_id_for(i) for i in range(1, N_POSTS + 1)], ids
+    for idx, post in enumerate(postings, start=1):
+        assert post["url"] == post_url_for(idx), post["url"]
+        assert "comment_id=" not in post["url"], post["url"]
+        assert post["message"] == message_for(idx), post["message"]
+        assert post["author"] == f"Wrapper Author {idx}", post["author"]
+        expected_ts = fb._parse_facebook_timestamp(f"2026-12-05T15:3{idx % 10}:00+00:00")
+        assert post["posted_at"] == expected_ts, (post["posted_at"], expected_ts)
+        assert post["comment_count"] == idx + 1, post["comment_count"]
+        assert len(post["comments"]) == 1, post["comments"]
+        assert comment_for(idx) in post["comments"][0]["text"], post["comments"]
+    print(f"test_posinset_wrappers_with_comment_articles: OK ({len(postings)} posts)")
+
+
 def test_scrolling_only_to_load_more(driver: webdriver.Chrome) -> None:
     """Scroll happens only while under max_posts; newly loaded cards are read."""
     first = [card(i) for i in range(1, N_POSTS + 1)]
@@ -229,6 +275,7 @@ def main() -> None:
     try:
         test_ten_posts_from_feed(driver)
         test_duplicates_and_nested_articles(driver)
+        test_posinset_wrappers_with_comment_articles(driver)
         test_scrolling_only_to_load_more(driver)
     finally:
         driver.quit()

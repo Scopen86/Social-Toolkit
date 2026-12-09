@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import re
 import time
-from urllib.parse import quote_plus, urlparse
+import unicodedata
+from datetime import datetime
+from urllib.parse import parse_qs, quote_plus, urlparse
 
 from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.common.by import By
@@ -12,7 +14,11 @@ from selenium.webdriver.common.by import By
 from lib import facebook_engine as fb
 
 DEFAULT_MAX_POSTS = 50
-_FEED_ARTICLE_SELECTOR = "div[role='article']"
+# Logged-in Comet feeds put aria-posinset on the post wrapper and render
+# comments as separate role=article descendants; older/search markup may put
+# role=article on the post card itself. Accept both and classify below.
+_FEED_CARD_SELECTOR = "div[aria-posinset], div[role='article']"
+_FEED_ARTICLE_SELECTOR = _FEED_CARD_SELECTOR
 _FEED_POST_LINK_SELECTOR = (
     "a[href*='/posts/'], a[href*='/photo/'], a[href*='multi_permalinks'], "
     "a[href*='story_fbid']"
@@ -56,25 +62,140 @@ def _collect_hrefs(driver, selector: str, max_items: int, rounds: int = 10) -> l
     return hrefs[:max_items]
 
 
-def _is_top_level_article(article) -> bool:
-    """True for feed cards, false for comments/replies nested inside them."""
+def _fold_label(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value or "")
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
+
+
+def _is_comment_article(article) -> bool:
+    """True for comment/reply articles (EN/VN labels), false for post cards."""
     try:
-        return not article.find_elements(By.XPATH, "ancestor::div[@role='article']")
+        label = _fold_label(article.get_attribute("aria-label") or "")
     except StaleElementReferenceException:
         return False
+    return "comment" in label or "binh luan" in label
+
+
+def _is_feed_post_card(card) -> bool:
+    """True for post wrappers/cards, false for comments nested inside them."""
+    if _is_comment_article(card):
+        return False
+    try:
+        if card.find_elements(By.XPATH, "./ancestor::div[@role='article']"):
+            return False
+        if card.find_elements(By.XPATH, "./ancestor::div[@aria-posinset]"):
+            return False
+    except StaleElementReferenceException:
+        return False
+    return True
+
+
+def _is_top_level_article(article) -> bool:
+    """Backward-compatible alias for the feed-card classifier."""
+    return _is_feed_post_card(article)
+
+
+def _href_is_comment_permalink(href: str) -> bool:
+    query = parse_qs(urlparse(href or "").query)
+    return "comment_id" in query or "reply_comment_id" in query
+
+
+def _link_belongs_to_card(link, card) -> bool:
+    """False for links inside a nested comment article within the card."""
+    try:
+        closest = link.find_elements(By.XPATH, "./ancestor::div[@role='article'][1]")
+    except StaleElementReferenceException:
+        return False
+    return not closest or closest[0] == card
 
 
 def _card_post_link(card) -> tuple[str | None, str | None]:
-    """Return the (post_id, url) carried by a feed card."""
+    """Return the card's own (post_id, url), ignoring comment permalinks."""
     for link in card.find_elements(By.CSS_SELECTOR, _FEED_POST_LINK_SELECTOR):
         try:
             href = link.get_attribute("href") or ""
         except StaleElementReferenceException:
             continue
+        if not href or _href_is_comment_permalink(href):
+            continue
+        if not _link_belongs_to_card(link, card):
+            continue
         post_id = fb._facebook_post_id(href)
         if post_id:
             return post_id, href
     return None, None
+
+
+def _parse_timestamp_value(value) -> datetime | None:
+    if not value:
+        return None
+    parsed = fb._parse_facebook_timestamp(value)
+    if parsed:
+        return parsed
+    # Feed headers often show "8 tháng 12 lúc 22:07" without a year.
+    match = re.search(
+        r"(\d{1,2})\s+tháng\s+(\d{1,2})\s+lúc\s+(\d{1,2}):(\d{2})",
+        value,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    day, month, hour, minute = map(int, match.groups())
+    try:
+        return datetime(datetime.now().year, month, day, hour, minute)
+    except ValueError:
+        return None
+
+
+def _card_timestamp(card, post_id: str) -> datetime | None:
+    """Absolute timestamp from the card's own permalink/header, not comments."""
+    for link in card.find_elements(By.CSS_SELECTOR, "a[href]"):
+        try:
+            href = link.get_attribute("href") or ""
+            if not href or _href_is_comment_permalink(href):
+                continue
+            if fb._facebook_post_id(href) != post_id:
+                continue
+            if not _link_belongs_to_card(link, card):
+                continue
+            for candidate in (
+                link.get_attribute("aria-label"),
+                link.get_attribute("title"),
+                link.get_attribute("data-tooltip-content"),
+                link.text,
+            ):
+                parsed = _parse_timestamp_value(candidate)
+                if parsed:
+                    return parsed
+        except StaleElementReferenceException:
+            continue
+
+    selectors = "[aria-label], [title], [data-tooltip-content], [data-utime], abbr, time"
+    for element in card.find_elements(By.CSS_SELECTOR, selectors):
+        try:
+            closest = element.find_elements(By.XPATH, "./ancestor::div[@role='article'][1]")
+            if closest and closest[0] != card:
+                continue
+            unix_time = element.get_attribute("data-utime")
+            if unix_time and unix_time.isdigit():
+                try:
+                    return datetime.fromtimestamp(int(unix_time)).replace(tzinfo=None)
+                except (OverflowError, OSError, ValueError):
+                    pass
+            candidates = [
+                element.get_attribute("aria-label"),
+                element.get_attribute("title"),
+                element.get_attribute("data-tooltip-content"),
+                element.get_attribute("datetime"),
+                element.text,
+            ]
+        except StaleElementReferenceException:
+            continue
+        for candidate in candidates:
+            parsed = _parse_timestamp_value(candidate)
+            if parsed:
+                return parsed
+    return _parse_timestamp_value(fb._absolute_timestamp_from_container(card))
 
 
 def _card_author(card):
@@ -113,11 +234,11 @@ def _card_message(card) -> str:
     for node in card.find_elements(By.CSS_SELECTOR, "div[dir='auto']"):
         try:
             closest_article = node.find_elements(
-                By.XPATH, "ancestor::div[@role='article'][1]"
+                By.XPATH, "./ancestor::div[@role='article'][1]"
             )
             if closest_article and closest_article[0] != card:
                 continue
-            if node.find_elements(By.XPATH, "ancestor::*[@role='button']"):
+            if node.find_elements(By.XPATH, "./ancestor::*[@role='button']"):
                 continue
             text = (node.text or "").strip()
         except StaleElementReferenceException:
@@ -137,28 +258,28 @@ def _read_feed_posts(
     for _ in range(rounds):
         added = 0
         try:
-            articles = driver.find_elements(By.CSS_SELECTOR, _FEED_ARTICLE_SELECTOR)
+            articles = driver.find_elements(By.CSS_SELECTOR, _FEED_CARD_SELECTOR)
         except StaleElementReferenceException:
             articles = []
         for card in articles:
             if len(postings) >= max_posts:
                 break
             try:
-                if not _is_top_level_article(card):
+                if not _is_feed_post_card(card):
                     continue
                 post_id, href = _card_post_link(card)
                 if not post_id or post_id in seen_posts:
                     continue
                 message = _card_message(card)
+                if not message:
+                    continue
                 author = _card_author(card)
-                timestamp = fb._absolute_timestamp_from_container(card)
+                posted_at = _card_timestamp(card, post_id)
                 comment_count = fb._extract_comment_count(card)
                 comments = fb._extract_comments(card)
             except StaleElementReferenceException:
                 continue
             seen_posts.add(post_id)
-            if not message:
-                continue
             postings.append(
                 {
                     "post_id": post_id,
@@ -167,7 +288,7 @@ def _read_feed_posts(
                     "author": author,
                     "comment_count": comment_count,
                     "comments": comments,
-                    "posted_at": fb._parse_facebook_timestamp(timestamp),
+                    "posted_at": posted_at,
                     "group_slug": group_slug,
                 }
             )
