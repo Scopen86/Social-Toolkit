@@ -335,7 +335,7 @@ class FacebookTab(ttk.Frame):
             tree_frame,
             columns=("category", "subcategory", "url"),
             show="tree headings",
-            selectmode="multiple",
+            selectmode="extended",
             height=14,
         )
         self.group_tree.heading("#0", text="Group / category")
@@ -360,6 +360,7 @@ class FacebookTab(ttk.Frame):
         self.group_tree.bind(
             "<<TreeviewSelect>>", lambda event: self._update_group_count()
         )
+        self.group_tree.bind("<Button-1>", self._on_group_tree_button1)
         self.group_tree.bind("<MouseWheel>", self._on_tree_mousewheel)
         self.group_tree.bind("<<TreeviewOpen>>", self._on_category_toggle)
         self.group_tree.bind("<<TreeviewClose>>", self._on_category_toggle)
@@ -948,6 +949,25 @@ class FacebookTab(ttk.Frame):
             category = self._tree_category_items.get(parent)
             if category:
                 self._category_open_state[category] = False
+
+    def _on_group_tree_button1(self, event):
+        # Plain left clicks accumulate selections instead of replacing them.
+        # Ctrl/Shift keep the default extended-selection behavior.
+        if event.state & 0x0001 or event.state & 0x0004:
+            return None
+        item = self.group_tree.identify_row(event.y)
+        if not item:
+            return None
+        self.group_tree.selection_add(item)
+        self.group_tree.focus(item)
+        if self.group_tree.identify_element(event.x, event.y) == "indicator":
+            is_open = bool(self.group_tree.item(item, "open"))
+            self.group_tree.item(item, open=not is_open)
+            category = self._tree_category_items.get(item)
+            if category:
+                self._category_open_state[category] = not is_open
+        self._update_group_count()
+        return "break"
 
     def _on_category_toggle(self, _event):
         item = self.group_tree.focus()
