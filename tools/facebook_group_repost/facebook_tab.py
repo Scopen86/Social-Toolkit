@@ -820,7 +820,7 @@ class FacebookTab(ttk.Frame):
                 "",
                 "end",
                 text=f"{category} ({len(rows)})",
-                open=self._category_open_state.get(category, True),
+                open=self._category_open_state.get(category, False),
                 tags=("category",),
             )
             self._tree_category_items[parent] = category
