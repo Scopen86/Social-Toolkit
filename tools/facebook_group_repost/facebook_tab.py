@@ -960,7 +960,7 @@ class FacebookTab(ttk.Frame):
             return None
         self.group_tree.selection_add(item)
         self.group_tree.focus(item)
-        if self.group_tree.identify_element(event.x, event.y) == "indicator":
+        if self.group_tree.identify_element(event.x, event.y).endswith("indicator"):
             is_open = bool(self.group_tree.item(item, "open"))
             self.group_tree.item(item, open=not is_open)
             category = self._tree_category_items.get(item)
