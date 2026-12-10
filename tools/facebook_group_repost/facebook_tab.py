@@ -335,7 +335,7 @@ class FacebookTab(ttk.Frame):
             tree_frame,
             columns=("category", "subcategory", "url"),
             show="tree headings",
-            selectmode="extended",
+            selectmode="multiple",
             height=14,
         )
         self.group_tree.heading("#0", text="Group / category")
