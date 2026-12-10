@@ -951,21 +951,26 @@ class FacebookTab(ttk.Frame):
                 self._category_open_state[category] = False
 
     def _on_group_tree_button1(self, event):
-        # Plain left clicks accumulate selections instead of replacing them.
-        # Ctrl/Shift keep the default extended-selection behavior.
+        # Plain left clicks toggle only the clicked row, leaving other rows
+        # selected. Ctrl/Shift keep the default extended-selection behavior.
         if event.state & 0x0001 or event.state & 0x0004:
             return None
         item = self.group_tree.identify_row(event.y)
         if not item:
             return None
-        self.group_tree.selection_add(item)
         self.group_tree.focus(item)
-        if self.group_tree.identify_element(event.x, event.y).endswith("indicator"):
+        if self.group_tree.get_children(item) and self.group_tree.identify_element(event.x, event.y).endswith("indicator"):
+            # Arrow clicks expand/collapse without toggling the selection off.
+            self.group_tree.selection_add(item)
             is_open = bool(self.group_tree.item(item, "open"))
             self.group_tree.item(item, open=not is_open)
             category = self._tree_category_items.get(item)
             if category:
                 self._category_open_state[category] = not is_open
+        elif item in self.group_tree.selection():
+            self.group_tree.selection_remove(item)
+        else:
+            self.group_tree.selection_add(item)
         self._update_group_count()
         return "break"
 
