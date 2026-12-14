@@ -35,89 +35,70 @@ def save_cookies(driver, cookies_file, log=print):
 def login(
     driver,
     log=print,
-    use_cookies=False,
-    credential_file="facebook_credentials.txt",
     cookies_file="facebook_cookies.json",
     wait_for_verification=None,
-    fallback_to_credentials=True,
 ):
+    """Log in with saved cookies; fall back to a manual login in Chrome.
+
+    ``wait_for_verification`` controls that fallback:
+
+    - a callable: called while the user logs in manually (scripts that poll
+      for the login form disappearing pass this);
+    - ``False``: do not wait - log guidance and return (GUI, where blocking
+      on ``input()`` would hang under ``pythonw``);
+    - ``None`` (default): block on ``input()`` (interactive CLI use).
+
+    After a manual login the session cookies are saved to ``cookies_file``
+    so later runs can reuse them.
+    """
+
+    def _login_form_visible() -> bool:
+        return bool(driver.find_elements(By.NAME, "email")) and bool(
+            driver.find_elements(By.NAME, "pass")
+        )
 
     driver.get("https://www.facebook.com/")
 
-    if use_cookies:
-        if cookies_file and os.path.exists(cookies_file):
-            with open(cookies_file, "r", encoding="utf-8") as file:
-                cookies = json.load(file)
+    if cookies_file and os.path.exists(cookies_file):
+        with open(cookies_file, "r", encoding="utf-8") as file:
+            cookies = json.load(file)
 
-            for cookie in cookies:
-                cookie = dict(cookie)
-                if "expiry" in cookie:
-                    cookie["expiry"] = int(cookie["expiry"])
-                try:
-                    driver.add_cookie(cookie)
-                except Exception:
-                    # Ignore cookies rejected by the browser and continue.
-                    pass
+        for cookie in cookies:
+            cookie = dict(cookie)
+            if "expiry" in cookie:
+                cookie["expiry"] = int(cookie["expiry"])
+            try:
+                driver.add_cookie(cookie)
+            except Exception:
+                # Ignore cookies rejected by the browser and continue.
+                pass
 
-            driver.refresh()
-            time.sleep(3)
+        driver.refresh()
+        time.sleep(3)
 
-            login_form_visible = bool(driver.find_elements(By.NAME, "email")) and bool(
-                driver.find_elements(By.NAME, "pass")
-            )
-            if not login_form_visible:
-                log("Facebook login completed using saved cookies.")
-                return
+        if not _login_form_visible():
+            log("Facebook login completed using saved cookies.")
+            return
 
-            if not fallback_to_credentials:
-                log("Saved cookies are not logged in. Log in manually in Chrome, then click Save cookies.")
-                return
-            log("Saved cookies did not complete login; falling back to credentials.")
-        else:
-            if not fallback_to_credentials:
-                log(f"Cookie file not found: {cookies_file}. Log in manually in Chrome, then click Save cookies.")
-                return
-            log(f"Cookie file not found: {cookies_file}. Falling back to credentials.")
+        log("Saved cookies are not logged in.")
+    else:
+        log(f"Cookie file not found: {cookies_file}.")
 
-    if not os.path.exists(credential_file):
-        raise FileNotFoundError(
-            f"Credential file not found: {credential_file}. "
-            "Create this file with email on line 1 and password on line 2."
-        )
+    if wait_for_verification is False:
+        log("Log in manually in Chrome, then click Save cookies.")
+        return
 
-    with open(credential_file, "r", encoding="utf-8") as file:
-        lines = file.read().splitlines()
-    if len(lines) < 2:
-        raise ValueError("credential file must contain email on line 1 and password on line 2")
-
-    email = lines[0].strip()
-    password = lines[1].strip()
-
-    email_elem = driver.find_element(By.NAME, "email")
-    pass_elem = driver.find_element(By.NAME, "pass")
-    # login_btn = driver.find_element(By.NAME, "login")
-
-    email_elem.send_keys(email)
-    time.sleep(1)
-    pass_elem.send_keys(password)
-    time.sleep(1)
-    # login_btn.click()
-    pass_elem.send_keys(Keys.RETURN)
-
-    log("Complete login verification in the browser.")
+    log("Complete login in the browser window.")
     if wait_for_verification is None:
         input("Press Enter after login is complete...")
     else:
         wait_for_verification()
 
     # If the login form is still present, login likely did not complete.
-    login_form_visible = bool(driver.find_elements(By.NAME, "email")) and bool(
-        driver.find_elements(By.NAME, "pass")
-    )
-    if login_form_visible:
+    if _login_form_visible():
         raise RuntimeError(
             "Facebook login appears incomplete (login form still visible). "
-            "Check credentials or complete any required verification in the browser."
+            "Complete the login manually in the browser and try again."
         )
 
     if cookies_file:

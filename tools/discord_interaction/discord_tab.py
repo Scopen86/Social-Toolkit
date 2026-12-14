@@ -1,4 +1,8 @@
-"""Tkinter interface for manually trying the Discord API requests."""
+"""Legacy Tkinter interface for manually trying the Discord API requests.
+
+Deprecated: superseded by ``tools/ui/pages/discord_page.py`` (PySide6).
+Kept for reference/fallback; the new GUI does not import this module.
+"""
 
 from __future__ import annotations
 

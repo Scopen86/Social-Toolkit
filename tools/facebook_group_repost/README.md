@@ -39,8 +39,9 @@ groups, select them, choose a target in **Move selected to** and optionally a su
 right-click a group/category and pick a target): the move updates the database and the saved
 category choices so future extraction keeps it. Use **Remove from DB** (or the right-click
 option) to permanently delete selected groups and their saved category choices. Log in manually in
-Chrome, then click **Save cookies** to store the session for **Login (cookies)**; the status bar
-reports when the cookies were saved, alongside the other action statuses.
+Chrome, then click **Save cookies** to store the session; it is reused automatically the next time
+the browser starts. The status bar reports when the cookies were saved, alongside the other action
+statuses.
 
 Drag photos or videos onto the media grid, or point the media folder at a directory containing
 them, and they are uploaded with the post. The numbered thumbnail grid follows the upload order:
@@ -65,7 +66,6 @@ Optional overrides:
 
 ```bash
 python tools/facebook_group_repost/repost.py \
-	--credential_file tools/facebook_group_repost/data/auth/facebook_credentials.txt \
 	--cookies_file tools/facebook_group_repost/data/auth/facebook_cookies.json \
 	--group_links_file "tools/facebook_group_repost/data/Group Links/test.txt" \
 	--content_file tools/facebook_group_repost/data/content.txt \

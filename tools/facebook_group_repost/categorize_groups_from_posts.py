@@ -33,7 +33,6 @@ OVERRIDES_PATH = os.path.join(DATA_DIR, 'group_categories.json')
 REVIEW_PATH = os.path.join(DATA_DIR, 'group_category_review.json')
 AUTH_DIR = os.path.join(DATA_DIR, 'auth')
 COOKIES_FILE = os.path.join(AUTH_DIR, 'facebook_cookies.json')
-CREDENTIALS_FILE = os.path.join(AUTH_DIR, 'facebook_credentials.txt')
 
 
 def parse_args():
@@ -195,11 +194,8 @@ def start_browser():
     login(
         driver,
         print,
-        True,
-        CREDENTIALS_FILE,
         COOKIES_FILE,
         lambda: wait_for_manual_login(driver),
-        True,
     )
     return driver
 

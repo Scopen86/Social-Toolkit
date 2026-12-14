@@ -19,7 +19,6 @@ from lib.group_classifier import classify_consolidated_pair, consolidate_categor
 DATA_DIR = os.path.join(BASE_DIR, 'data')
 AUTH_DIR = os.path.join(DATA_DIR, 'auth')
 COOKIES_FILE = os.path.join(AUTH_DIR, 'facebook_cookies.json')
-CREDENTIALS_FILE = os.path.join(AUTH_DIR, 'facebook_credentials.txt')
 GROUPS_URL = 'https://www.facebook.com/groups/joins/'
 
 parser = argparse.ArgumentParser(
@@ -101,11 +100,8 @@ def fetch_groups_html(output_path):
             login(
                 driver,
                 print,
-                True,
-                CREDENTIALS_FILE,
                 COOKIES_FILE,
                 wait_for_manual_login,
-                True,
             )
         except Exception as exc:
             print(f"Warning: automatic login did not finish: {exc}")
@@ -123,21 +119,6 @@ def fetch_groups_html(output_path):
 
         print(f"Opening {GROUPS_URL} ...")
         driver.get(GROUPS_URL)
-        if login_form_visible():
-            print("Saved cookies are not accepted on the groups page; trying saved credentials.")
-            try:
-                login(
-                    driver,
-                    print,
-                    False,
-                    CREDENTIALS_FILE,
-                    COOKIES_FILE,
-                    wait_for_manual_login,
-                    True,
-                )
-            except Exception as exc:
-                print(f"Warning: credential login did not finish: {exc}")
-            driver.get(GROUPS_URL)
         if login_form_visible():
             wait_for_manual_login()
             if login_form_visible():

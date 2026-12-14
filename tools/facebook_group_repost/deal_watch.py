@@ -78,13 +78,6 @@ def run_deal_watch(
 def main():
     log = print
     parser = argparse.ArgumentParser(description="Facebook group deal watch: scrape, extract, alert good deals via ntfy")
-    parser.add_argument("-l", "--login", action="store_true", help="Force credential login (skip cookies)")
-    parser.add_argument(
-        "--credential_file",
-        nargs="?",
-        default=os.path.join(AUTH_DIR, "facebook_credentials.txt"),
-        help="Path to the credential file",
-    )
     parser.add_argument(
         "--cookies_file",
         nargs="?",
@@ -150,8 +143,6 @@ def main():
     try:
         login(
             driver=driver,
-            use_cookies=not args.login,
-            credential_file=args.credential_file,
             cookies_file=args.cookies_file,
         )
         result = run_deal_watch(

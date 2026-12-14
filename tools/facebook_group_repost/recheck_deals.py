@@ -275,11 +275,6 @@ def main():
     parser = argparse.ArgumentParser(
         description="Re-read and reclassify deals database rows with Gemma"
     )
-    parser.add_argument("-l", "--login", action="store_true")
-    parser.add_argument(
-        "--credential_file",
-        default=os.path.join(AUTH_DIR, "facebook_credentials.txt"),
-    )
     parser.add_argument(
         "--cookies_file", default=os.path.join(AUTH_DIR, "facebook_cookies.json")
     )
@@ -344,8 +339,6 @@ def main():
     try:
         login(
             driver=driver,
-            use_cookies=not args.login,
-            credential_file=args.credential_file,
             cookies_file=args.cookies_file,
         )
         items = _read_posts(driver, posts, log)

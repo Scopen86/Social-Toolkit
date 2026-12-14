@@ -1,4 +1,9 @@
-"""Tkinter GUI for the Facebook Selenium automation library."""
+"""Legacy Tkinter GUI for the Facebook Selenium automation library.
+
+Deprecated: superseded by the PySide6 UI in ``tools/ui/`` (launched via
+``tools/social_toolkit_gui.py``). Kept for reference/fallback; the new GUI
+does not import this module. CLI tools in this directory are unaffected.
+"""
 
 import json
 import os
@@ -32,7 +37,12 @@ from lib.groups_db import (
     set_groups_category,
     upsert_group,
 )
-from lib.upload_log import DEFAULT_FAILURE_LOG, log_upload_failure
+from lib.upload_log import (
+    DEFAULT_FAILURE_LOG,
+    clear_upload_failures,
+    load_failed_uploads,
+    log_upload_failure,
+)
 from lib.facebook_engine import (
     comment_on_post,
     extract_post_details,
@@ -82,9 +92,6 @@ class FacebookTab(ttk.Frame):
         self.cancel_event = threading.Event()
         self.status_text = tk.StringVar(value="Ready")
 
-        self.credential_file = tk.StringVar(
-            value=os.path.join(AUTH_DIR, "facebook_credentials.txt")
-        )
         self.cookies_file = tk.StringVar(
             value=os.path.join(AUTH_DIR, "facebook_cookies.json")
         )
@@ -187,10 +194,6 @@ class FacebookTab(ttk.Frame):
             toolbar, text="Close browser", command=self.close_browser, state="disabled"
         )
         self.close_button.pack(side="left")
-        self.login_button = ttk.Button(
-            toolbar, text="Login (cookies)", command=self.login_facebook, state="disabled"
-        )
-        self.login_button.pack(side="left", padx=6)
         self.save_cookies_button = ttk.Button(
             toolbar, text="Save cookies", command=self.save_cookies_now, state="disabled"
         )
@@ -237,10 +240,9 @@ class FacebookTab(ttk.Frame):
         ttk.Label(
             frame,
             text="Log in manually in Chrome, then click Save cookies. "
-            "Login (cookies) reuses the saved session.",
+            "The saved session is reused automatically when the browser starts.",
         ).grid(row=0, column=0, columnspan=3, sticky="w")
-        self._path_row(frame, 1, "Credentials:", self.credential_file)
-        self._path_row(frame, 2, "Cookies:", self.cookies_file)
+        self._path_row(frame, 1, "Cookies:", self.cookies_file)
 
     def _build_post_actions(self, parent):
         frame = ttk.LabelFrame(parent, text="Post URL actions", padding=8)
@@ -399,6 +401,9 @@ class FacebookTab(ttk.Frame):
         ).pack(side="left", padx=(6, 0))
         ttk.Button(
             actions, text="Failure log", command=self._open_failure_log
+        ).pack(side="left", padx=(6, 0))
+        ttk.Button(
+            actions, text="Repost failed", command=self.repost_failed
         ).pack(side="left", padx=(6, 0))
         ttk.Button(actions, text="Expand all", command=self._expand_all).pack(
             side="left", padx=(6, 0)
@@ -1887,7 +1892,6 @@ class FacebookTab(ttk.Frame):
         self.driver = driver
         self._starting_browser = False
         self.close_button.configure(state="normal")
-        self.login_button.configure(state="normal")
         self.save_cookies_button.configure(state="normal")
         self._log("Chrome browser started.")
         self._set_status("Browser ready")
@@ -1928,23 +1932,18 @@ class FacebookTab(ttk.Frame):
             self.driver = None
         self.start_button.configure(state="normal")
         self.close_button.configure(state="disabled")
-        self.login_button.configure(state="disabled")
         self.save_cookies_button.configure(state="disabled")
         self._log("Browser closed.")
         self._set_status("Browser closed")
 
     def login_facebook(self):
-        credentials = self.credential_file.get()
         cookies = self.cookies_file.get()
         self._run(
             "Facebook cookie login",
             lambda: login(
                 self.driver,
                 self._log,
-                True,
-                credentials,
                 cookies,
-                None,
                 False,
             ),
             success_status="Cookie login finished",
@@ -2166,11 +2165,40 @@ class FacebookTab(ttk.Frame):
                 "Select at least one group from the database first.",
             )
             return
-        source = f"{len(links)} selected group{'s' if len(links) != 1 else ''}"
+        self._start_repost(links)
 
+    def repost_failed(self):
+        """Repost the current content to groups recorded in the failure log."""
+        try:
+            failures = load_failed_uploads()
+        except OSError as exc:
+            messagebox.showerror("Failure log", str(exc))
+            return
+        if not failures:
+            messagebox.showinfo(
+                "Repost failed groups", "No failed uploads are logged."
+            )
+            return
+        links = [failure["link"] for failure in failures]
+        preview = "\n".join(
+            f"• {failure['name'] or failure['link']}" for failure in failures[:10]
+        )
+        if len(failures) > 10:
+            preview += f"\n… and {len(failures) - 10} more"
+        if not messagebox.askyesno(
+            "Repost to failed groups",
+            f"Repost the current content to {len(links)} failed group"
+            f"{'s' if len(links) != 1 else ''}?\n\n{preview}\n\n"
+            "Groups are removed from the failure log when the repost succeeds.",
+        ):
+            return
+        self._start_repost(links)
+
+    def _start_repost(self, links):
+        source = f"{len(links)} group{'s' if len(links) != 1 else ''}"
         content = self.repost_content.get("1.0", "end-1c")
-        if not links or not content.strip():
-            messagebox.showerror("Empty input", "The group selection and post content must not be empty.")
+        if not content.strip():
+            messagebox.showerror("Empty input", "The post content must not be empty.")
             return
         if not self.save_content_file():
             return
@@ -2185,6 +2213,7 @@ class FacebookTab(ttk.Frame):
         total = len(links)
         successes = 0
         failures = 0
+        succeeded_links = []
         for index, link in enumerate(links, start=1):
             self._raise_if_cancelled()
             self._set_status(f"Reposting group {index}/{total}")
@@ -2192,6 +2221,7 @@ class FacebookTab(ttk.Frame):
             try:
                 post_to_group(self.driver, link, content, media, self._log)
                 successes += 1
+                succeeded_links.append(link)
             except Exception as exc:
                 failures += 1
                 name = next(
@@ -2208,6 +2238,16 @@ class FacebookTab(ttk.Frame):
                     self._log(f"ERROR: could not write failure log: {log_exc}")
                 self._log(f"ERROR posting to {link}: {exc}")
                 continue
+        if succeeded_links:
+            try:
+                removed = clear_upload_failures(succeeded_links)
+                if removed:
+                    self._log(
+                        f"Removed {removed} failure log entr"
+                        f"{'y' if removed == 1 else 'ies'} for successful reposts."
+                    )
+            except OSError as log_exc:
+                self._log(f"ERROR: could not update failure log: {log_exc}")
         self._log(
             f"Repost complete: {successes} succeeded, {failures} failed of {total}."
         )

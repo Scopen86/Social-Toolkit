@@ -1,8 +1,8 @@
 # Social Toolkit
 
-A Windows-focused Tkinter app plus CLI tools for Facebook group reposting, post reading, and Discord interactions.
+A Windows-focused PySide6 app plus CLI tools for Facebook group reposting, post reading, and Discord interactions.
 
-Everything runs locally. Session cookies, credentials, media, and SQLite databases stay in `tools/facebook_group_repost/data/` and are ignored by Git.
+Everything runs locally. Session cookies, media, and SQLite databases stay in `tools/facebook_group_repost/data/` and are ignored by Git. Login is cookie-based only: log in manually in Chrome once, then save the cookies from the GUI.
 
 ## Quick start
 
@@ -45,12 +45,14 @@ Social-Toolkit/
 ├── tests/
 │   └── test_deal_scraper_offline.py # offline 10-post feed extraction test
 └── tools/
-    ├── social_toolkit_gui.py         # unified GUI entry point
+    ├── social_toolkit_gui.py         # unified GUI entry point (PySide6)
     ├── social_toolkit_gui.pyw        # same entry point, no console
+    ├── app_core/                     # settings, log bus, task queue, browser lifecycle
+    ├── ui/                           # main window, theme, widgets, pages
     ├── discord_interaction/
-    │   └── discord_tab.py
+    │   └── discord_tab.py            # legacy Tkinter tab (deprecated, see tools/ui/)
     └── facebook_group_repost/
-        ├── facebook_tab.py           # Facebook GUI tab (includes Deal watch tab)
+        ├── facebook_tab.py           # legacy Tkinter tab (deprecated, see tools/ui/)
         ├── repost.py                 # CLI repost tool
         ├── deal_watch.py             # CLI deal-watch runner
         ├── deal_report.py            # HTML report from deals.db
@@ -63,15 +65,15 @@ Social-Toolkit/
 
 ## GUI
 
-The app opens on the **Facebook** tab. The **Discord** tab supports plain messages, configured slash-command interactions, and clicking enabled buttons found in recent messages.
+The PySide6 GUI (`tools/social_toolkit_gui.py`) has a left sidebar (**Dashboard**, **Repost**, **Post Actions**, **Deal Watch**, **Discord**, **Settings**), a persistent top bar, and a collapsible activity drawer at the bottom.
 
-The Facebook tab also has a **Deal watch** section that runs the good-deal pipeline (scrape group feeds -> extract -> baseline -> ntfy alert) via the queued task runner.
+The top bar has **Start browser**, **Close browser**, **Save cookies**, **Cancel task**, a **Shutdown PC when done** toggle, a browser status pill, and a live task status. All Facebook and Discord actions share one queued task runner: starting another action while one is running queues it instead of blocking the UI. UI paths and preferences persist to `tools/facebook_group_repost/data/ui_settings.json` (gitignored) and are edited centrally on the **Settings** page.
 
-The toolbar has **Start browser**, **Close browser**, **Login (cookies)**, **Save cookies**, and **Cancel task**. Actions are queued: starting another action while one is running adds it to the queue rather than blocking the UI. The activity log at the bottom shows progress and errors.
+The legacy Tkinter tabs (`facebook_tab.py`, `discord_tab.py`) are retained for reference/fallback but are no longer imported by the GUI entry point.
 
-### Facebook tab
+### Pages
 
-**Post actions**
+**Post actions** (Post Actions page)
 
 - Open a post URL and extract its text.
 - Save visible post details to `tools/facebook_group_repost/data/posts.db` (URL, post ID, message, author, timestamp, capture time, category). Re-reading a URL updates its row but keeps the assigned category.
@@ -79,7 +81,7 @@ The toolbar has **Start browser**, **Close browser**, **Login (cookies)**, **Sav
 - Like, comment, share, or post to a single group.
 - Log in manually in Chrome, then click **Save cookies** so later runs reuse the session.
 
-**Multi-group repost**
+**Multi-group repost** (Repost page; the same page also has a single-group URL mode)
 
 - Groups are loaded from `tools/facebook_group_repost/data/facebook_groups.db` and shown as a tree grouped by category, with a subcategory column.
 - Filter by category, search by name or URL, and optionally show hidden groups.
@@ -110,7 +112,7 @@ shutdown /a
 
 **Failure log**
 
-Failed uploads are appended to `tools/facebook_group_repost/data/upload_failures.log` with a timestamp, group name, URL, and error. The **Failure log** button in the repost tab opens it in the default text editor.
+Failed uploads are appended to `tools/facebook_group_repost/data/upload_failures.log` with a timestamp, group name, URL, and error. The **Failure log** button in the repost tab opens it in the default text editor, and **Repost failed** reuses the current content and media to retry every group in that log. A group is removed from the log once a repost to it succeeds.
 
 ### Categories
 
@@ -138,8 +140,7 @@ python tools/facebook_group_repost/repost.py --source db \
 
 Useful flags:
 
-- `-l`, `--login`: force credential login instead of cookie login
-- `--credential_file`, `--cookies_file`: override auth paths
+- `--cookies_file`: override the saved-session cookie path (log in manually in Chrome, then save cookies)
 - `--source`: `db` (default) or `file`
 - `--groups_db`: path to the groups database
 - `--group_category`, `--group_subcategory`, `--managed_only`: database filters
@@ -165,9 +166,9 @@ Pipeline modules under `lib/`:
 python tools/facebook_group_repost/deal_watch.py --ntfy_topic social-deals
 ```
 
-Useful flags: `-l/--login`, `--credential_file`, `--cookies_file`, `--groups_db`, `--deals_db`, `--ntfy_topic`, `--max-posts`.
+Useful flags: `--cookies_file`, `--groups_db`, `--deals_db`, `--ntfy_topic`, `--max-posts`.
 
-In the Facebook tab, the **Deal watch** tab reuses the group selection from the **Multi-group repost** tab; **Start deal watch** runs against the selected groups (or all groups when nothing is selected). The task status shows scan/alert counts.
+On the **Deal Watch** page, **Start deal watch** runs against the groups selected in its own shared group picker (or all groups when **Scan ALL groups** is ticked). The task status shows scan/alert counts.
 
 Baseline rules: rolling window baselines per item (canonical product + condition), cold start at 5 samples, good deal = >=20% below median, price under 25% of median flagged as suspect.
 
@@ -219,14 +220,15 @@ Offline feed extraction test (headless Chrome, synthetic 10-post feed, no Facebo
 
 ```bash
 python tests/test_deal_scraper_offline.py
+python tests/test_ui_offscreen.py   # PySide6 GUI smoke test (offscreen, no display needed)
 ```
 
 It verifies that `_read_feed_posts` extracts post ID/URL, message, author, timestamp, comment count, and visible comments from top-level feed cards; skips nested comment articles and duplicates; does not navigate to permalinks; and scrolls only to load more posts.
 
 ## Data and privacy
 
-These local files are gitignored and should not be committed: cookies, credentials, `Facebook.html`, local media, `content.txt`, `*.db`, and generated logs/reports. The live group database is `tools/facebook_group_repost/data/facebook_groups.db`; `posts.db` stores read posts.
+These local files are gitignored and should not be committed: cookies, `Facebook.html`, local media, `content.txt`, `*.db`, and generated logs/reports. The live group database is `tools/facebook_group_repost/data/facebook_groups.db`; `posts.db` stores read posts.
 
 ## Requirements
 
-See `requirements.txt`: Selenium, google-genai, Pillow, tkinterdnd2, BeautifulSoup4, and lxml.
+See `requirements.txt`: PySide6, Selenium, google-genai, Pillow, BeautifulSoup4, and lxml. (The legacy Tkinter tabs additionally need `tkinterdnd2` if you run them directly.)

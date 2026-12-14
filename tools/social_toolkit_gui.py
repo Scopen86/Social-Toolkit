@@ -1,49 +1,45 @@
-"""Unified Tkinter app for the Discord and Facebook tools."""
+"""Unified PySide6 app for the Discord and Facebook tools.
+
+Entry points ``tools/social_toolkit_gui.py``,
+``tools/social_toolkit_gui.pyw`` and ``run_gui.vbs`` all launch this module.
+The legacy Tkinter tabs (``facebook_tab.py`` / ``discord_tab.py``) are kept
+for reference but are no longer imported here.
+"""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
-from tkinter import ttk
-from tkinterdnd2 import TkinterDnD
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from tools.discord_interaction.discord_tab import DiscordTab
-from tools.facebook_group_repost.facebook_tab import FacebookTab
 
+def main() -> int:
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as exc:  # pragma: no cover - exercised by hand
+        print(
+            "PySide6 is not installed. Install dependencies first:\n"
+            "    pip install -r requirements.txt",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from exc
 
-class SocialToolkitGUI:
-    def __init__(self) -> None:
-        self.root = TkinterDnD.Tk()
-        self.root.title("Social Toolkit")
-        self.root.geometry("1100x900")
-        self.root.minsize(900, 700)
+    from tools.app_core.app_settings import AppSettings
+    from tools.ui.main_window import MainWindow
+    from tools.ui.theme import apply_theme
 
-        notebook = ttk.Notebook(self.root)
-        notebook.pack(fill="both", expand=True)
+    app = QApplication(sys.argv)
+    app.setApplicationName("Social Toolkit")
+    settings = AppSettings()
+    apply_theme(app, settings.theme)
 
-        discord_tab = DiscordTab(notebook)
-        notebook.add(discord_tab, text="Discord")
-
-        self.facebook_tab = FacebookTab(notebook)
-        notebook.add(self.facebook_tab, text="Facebook")
-        notebook.select(self.facebook_tab)
-
-        self.root.protocol("WM_DELETE_WINDOW", self.close)
-
-    def close(self) -> None:
-        self.facebook_tab.shutdown()
-        self.root.destroy()
-
-    def run(self) -> None:
-        self.root.mainloop()
-
-
-def main() -> None:
-    SocialToolkitGUI().run()
+    window = MainWindow(settings)
+    window.apply_initial_theme(app)
+    window.show()
+    return app.exec()
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

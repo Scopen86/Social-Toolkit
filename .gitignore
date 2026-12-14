@@ -50,6 +50,7 @@ tools/facebook_group_repost/data/Group Links/*.txt
 tools/facebook_group_repost/data/*.db
 tools/facebook_group_repost/data/*.db-*
 tools/facebook_group_repost/data/*.db.bak-*
+tools/facebook_group_repost/data/ui_settings.json
 tools/facebook_group_repost/data/selected_groups.json
 tools/facebook_group_repost/data/group_categories.json
 tools/facebook_group_repost/data/group_category_review.json

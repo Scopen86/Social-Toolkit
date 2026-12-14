@@ -59,13 +59,6 @@ def links_from_file(path):
 
 def main():
     parser = argparse.ArgumentParser(description="Facebook group repost script")
-    parser.add_argument("-l", "--login", action="store_true", help="Force credential login (skip cookies)")
-    parser.add_argument(
-        "--credential_file",
-        nargs="?",
-        default=os.path.join(AUTH_DIR, "facebook_credentials.txt"),
-        help="Path to the credential file",
-    )
     parser.add_argument(
         "--cookies_file",
         nargs="?",
@@ -152,8 +145,6 @@ def main():
 
     login(
         driver=driver,
-        use_cookies=not args.login,
-        credential_file=args.credential_file,
         cookies_file=args.cookies_file,
     )
 
